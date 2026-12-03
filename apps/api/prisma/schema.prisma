@@ -1,0 +1,264 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum Role {
+  ADMIN
+  MANAGER
+  CASHIER
+}
+
+enum UnitOfMeasure {
+  EACH
+  KG
+  GRAM
+  LITRE
+  ML
+  PACK
+  BOX
+  DOZEN
+}
+
+enum PurchaseOrderStatus {
+  DRAFT
+  ORDERED
+  PARTIALLY_RECEIVED
+  RECEIVED
+  CANCELLED
+}
+
+enum SaleStatus {
+  COMPLETED
+  REFUNDED
+  VOIDED
+}
+
+enum PaymentMethod {
+  CASH
+  CARD
+  UPI
+  STORE_CREDIT
+}
+
+enum StockMovementType {
+  PURCHASE_RECEIPT
+  SALE
+  ADJUSTMENT_IN
+  ADJUSTMENT_OUT
+  RETURN_IN
+  RETURN_OUT
+}
+
+model User {
+  id               String   @id @default(uuid())
+  email            String   @unique
+  passwordHash     String
+  firstName        String
+  lastName         String
+  role             Role     @default(CASHIER)
+  isActive         Boolean  @default(true)
+  refreshTokenHash String?
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+
+  purchaseOrders PurchaseOrder[] @relation("CreatedByUser")
+  sales          Sale[]
+  stockMovements StockMovement[]
+
+  @@map("users")
+}
+
+model Category {
+  id       String    @id @default(uuid())
+  name     String    @unique
+  products Product[]
+
+  @@map("categories")
+}
+
+model Supplier {
+  id            String   @id @default(uuid())
+  name          String
+  contactPerson String?
+  email         String?
+  phone         String?
+  address       String?
+  isActive      Boolean  @default(true)
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  purchaseOrders PurchaseOrder[]
+  products       Product[]       @relation("SupplierProducts")
+
+  @@map("suppliers")
+}
+
+model Product {
+  id                String        @id @default(uuid())
+  sku               String        @unique
+  barcode           String?       @unique
+  hsnCode           String?
+  name              String
+  description       String?
+  categoryId        String?
+  category          Category?     @relation(fields: [categoryId], references: [id])
+  unitOfMeasure     UnitOfMeasure @default(EACH)
+  costPrice         Decimal       @db.Decimal(10, 2)
+  sellingPrice      Decimal       @db.Decimal(10, 2)
+  taxRate           Decimal       @default(0) @db.Decimal(5, 2)
+  defaultSupplierId String?
+  defaultSupplier   Supplier?     @relation("SupplierProducts", fields: [defaultSupplierId], references: [id])
+  isActive          Boolean       @default(true)
+  createdAt         DateTime      @default(now())
+  updatedAt         DateTime      @updatedAt
+
+  inventory          Inventory?
+  batches            ProductBatch[]
+  purchaseOrderLines PurchaseOrderLine[]
+  saleLines          SaleLine[]
+  stockMovements     StockMovement[]
+
+  @@index([name])
+  @@map("products")
+}
+
+model Inventory {
+  id               String   @id @default(uuid())
+  productId        String   @unique
+  product          Product  @relation(fields: [productId], references: [id])
+  locationId       String   @default("main")
+  quantityOnHand   Decimal  @default(0) @db.Decimal(10, 3)
+  reorderThreshold Int      @default(10)
+  reorderQuantity  Int      @default(50)
+  updatedAt        DateTime @updatedAt
+
+  @@index([locationId])
+  @@map("inventory")
+}
+
+// The per-batch breakdown behind Inventory.quantityOnHand — every batch's
+// quantityOnHand must always sum to its product's Inventory.quantityOnHand.
+// Stock-out (sales, negative adjustments) deducts FEFO: earliest expiryDate
+// first, NULLS LAST (an unexpiring/undated batch is treated as expiring last).
+model ProductBatch {
+  id                  String    @id @default(uuid())
+  productId           String
+  product             Product   @relation(fields: [productId], references: [id])
+  batchNumber         String?
+  expiryDate          DateTime? @db.Date
+  quantityOnHand      Decimal   @default(0) @db.Decimal(10, 3)
+  receivedAt          DateTime  @default(now())
+  purchaseOrderLineId String?
+  purchaseOrderLine   PurchaseOrderLine? @relation(fields: [purchaseOrderLineId], references: [id])
+  createdAt           DateTime  @default(now())
+  updatedAt           DateTime  @updatedAt
+
+  stockMovements StockMovement[]
+
+  @@index([productId, expiryDate])
+  @@map("product_batches")
+}
+
+model PurchaseOrder {
+  id          String              @id @default(uuid())
+  poNumber    String              @unique
+  supplierId  String
+  supplier    Supplier            @relation(fields: [supplierId], references: [id])
+  status      PurchaseOrderStatus @default(DRAFT)
+  orderedAt   DateTime?
+  expectedAt  DateTime?
+  receivedAt  DateTime?
+  createdById String
+  createdBy   User                @relation("CreatedByUser", fields: [createdById], references: [id])
+  notes       String?
+  createdAt   DateTime            @default(now())
+  updatedAt   DateTime            @updatedAt
+
+  lines PurchaseOrderLine[]
+
+  @@map("purchase_orders")
+}
+
+model PurchaseOrderLine {
+  id                String        @id @default(uuid())
+  purchaseOrderId   String
+  purchaseOrder     PurchaseOrder @relation(fields: [purchaseOrderId], references: [id], onDelete: Cascade)
+  productId         String
+  product           Product       @relation(fields: [productId], references: [id])
+  quantityOrdered   Decimal       @db.Decimal(10, 3)
+  quantityReceived  Decimal       @default(0) @db.Decimal(10, 3)
+  unitCost          Decimal       @db.Decimal(10, 2)
+
+  productBatches ProductBatch[]
+
+  @@map("purchase_order_lines")
+}
+
+model Sale {
+  id             String        @id @default(uuid())
+  receiptNumber  String        @unique
+  cashierId      String
+  cashier        User          @relation(fields: [cashierId], references: [id])
+  status         SaleStatus    @default(COMPLETED)
+  subtotal       Decimal       @db.Decimal(10, 2)
+  taxTotal       Decimal       @db.Decimal(10, 2)
+  cgstTotal      Decimal       @default(0) @db.Decimal(10, 2)
+  sgstTotal      Decimal       @default(0) @db.Decimal(10, 2)
+  discountTotal  Decimal       @default(0) @db.Decimal(10, 2)
+  grandTotal     Decimal       @db.Decimal(10, 2)
+  paymentMethod  PaymentMethod
+  amountTendered Decimal?      @db.Decimal(10, 2)
+  changeGiven    Decimal?      @db.Decimal(10, 2)
+  createdAt      DateTime      @default(now())
+
+  lines SaleLine[]
+
+  @@index([createdAt])
+  @@map("sales")
+}
+
+model SaleLine {
+  id           String  @id @default(uuid())
+  saleId       String
+  sale         Sale    @relation(fields: [saleId], references: [id], onDelete: Cascade)
+  productId    String
+  product      Product @relation(fields: [productId], references: [id])
+  quantity     Decimal @db.Decimal(10, 3)
+  unitPrice    Decimal @db.Decimal(10, 2)
+  lineDiscount Decimal @default(0) @db.Decimal(10, 2)
+  lineTotal    Decimal @db.Decimal(10, 2)
+  cgstAmount   Decimal @default(0) @db.Decimal(10, 2)
+  sgstAmount   Decimal @default(0) @db.Decimal(10, 2)
+
+  stockMovements StockMovement[]
+
+  @@map("sale_lines")
+}
+
+model StockMovement {
+  id            String            @id @default(uuid())
+  productId     String
+  product       Product           @relation(fields: [productId], references: [id])
+  type          StockMovementType
+  quantityDelta Decimal           @db.Decimal(10, 3)
+  quantityAfter Decimal           @db.Decimal(10, 3)
+  referenceType String
+  referenceId   String?
+  userId        String?
+  user          User?             @relation(fields: [userId], references: [id])
+  batchId       String?
+  batch         ProductBatch?     @relation(fields: [batchId], references: [id])
+  saleLineId    String?
+  saleLine      SaleLine?         @relation(fields: [saleLineId], references: [id])
+  notes         String?
+  createdAt     DateTime          @default(now())
+
+  @@index([productId, createdAt])
+  @@index([saleLineId])
+  @@map("stock_movements")
+}
